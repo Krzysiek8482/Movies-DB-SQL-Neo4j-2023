@@ -1,0 +1,116 @@
+
+
+
+***************************************************************************************************
+1. What movie will fit genre preference of 2 users? (they both haven’t watched it yet)
+
+
+WITH ['Dominika', 'Michał'] AS userList
+MATCH (m:Movie)
+WHERE NONE(u IN userList WHERE (m)<-[:RATED]-(:User {name: u}))
+MATCH (g:Genre)<-[:LIKES]-(u:User)
+WHERE u.name IN userList
+WITH m, g, COLLECT(u.name) AS usersWhoLike, userList
+WHERE SIZE(usersWhoLike) = SIZE(userList)
+RETURN DISTINCT m.title AS Title, g.name AS Genre
+
+
+***************************************************************************************************
+2. What are the titles of the movies that have been watched by all of given users?
+
+WITH ['Julia', 'Krzysztof', 'Michał'] AS userList
+MATCH (m:Movie)<-[r:RATED]-(u:User)
+WHERE u.name IN userList
+WITH m, COUNT(DISTINCT ID(u)) AS userCount, SIZE(userList) AS numUsers
+WHERE userCount = numUsers
+RETURN m.title
+
+***************************************************************************************************
+3. Do majority of users like movie X? (75% Have to rate the movie at least 7/10)
+
+MATCH (u:User)-[r:RATED]->(m:Movie {title: 'The Dark Knight'})
+WITH percentileDisc(r.rating, 0.75) AS p 
+RETURN 
+    CASE 
+        WHEN p> 6 THEN 'Yes'  
+        ELSE 'No'
+    END AS result
+
+***************************************************************************************************
+4. What is the average rating of a movie x? (Rounded to 1 decimal place as well. We also give the standard deviation of ratings)
+
+MATCH(u:User)-[r:RATED]-(m:Movie {title:'The Dark Knight'})
+RETURN round(AVG(r.rating),1), stDevP(r.rating)
+
+
+***************************************************************************************************
+5. What is the last movie seen by a user? (Title and date returned)
+
+MATCH(u:User {name:'Julia'})-[r:RATED]->(m:Movie)
+RETURN r.on AS Date, m.title as Title
+ORDER BY r.on DESC
+LIMIT 1
+
+
+***************************************************************************************************
+(Bias testing)
+6. Is the user’s rating of a movie significantly higher because their favourite actor performed in it?
+MATCH (u:User {name: 'Dominika'})-[:LIKES]->(favActor:Actor)-[:ACTED_IN]->(m:Movie)
+MATCH (u:User {name: 'Dominika'})-[d:RATED]->(m)
+MATCH (u1:User)-[r:RATED]->(m)
+WITH m,
+     COUNT(DISTINCT favActor) AS actorMatches,
+     d.rating AS UserRate,
+     AVG(r.rating) AS avgR,
+     round(stDevP(r.rating), 4) AS stD
+WITH m, actorMatches, UserRate, avgR,
+     CASE 
+       WHEN stD < 1 THEN 1
+       ELSE stD
+     END AS adjustedStD
+WITH m, actorMatches, UserRate, avgR, adjustedStD,
+     CASE 
+       WHEN UserRate > (avgR + adjustedStD) THEN 'Yes'
+       ELSE 'No'
+     END AS UserRatesMovieSignificantlyBetter
+WHERE actorMatches > 0
+RETURN m.title, avgR, adjustedStD AS usedStD, UserRate, UserRatesMovieSignificantlyBetter
+
+------------- Z KOMENTARZEM KRZYŚKA-------------------------------------------------------------------------------------------------------------------------
+MATCH (u:User {name: 'Michał'})-[:LIKES]->(favActor:Actor)-[:ACTED_IN]->(m:Movie) //We catch the favourite actors and the movies they play in
+MATCH (u:User {name: 'Michał'})-[d:RATED]->(m) //We catch the rating of those movies
+MATCH (u1:User)-[r:RATED]->(m) //we catch every users' rating of those movies
+WITH m,
+     COUNT(DISTINCT favActor) AS actorMatches, //we count the amount of favourite actors
+     d.rating AS UserRate, 
+     AVG(r.rating) AS avgR,
+     round(stDevP(r.rating), 4) AS stD //we get standard deviation from the ratings of all users and we round it to 4 decimal places
+WITH m, actorMatches, UserRate, avgR,
+     CASE 
+       WHEN stD < 1 THEN 1 //we do this to make sure that we doesnt get situation where 1 rating point is considered being "biased"
+       ELSE stD //else we leave it as it is
+     END AS adjustedStD
+WITH m, actorMatches, UserRate, avgR, adjustedStD,
+     CASE 
+       WHEN UserRate > (avgR + adjustedStD) THEN 'Yes'
+       ELSE 'No'
+     END AS UserRatesMovieSignificantlyBetter
+WHERE actorMatches > 0 
+RETURN m.title, avgR, adjustedStD AS usedStD, UserRate, UserRatesMovieSignificantlyBetter
+
+
+
+***************************************************************************************************
+7. What movie would fit user’s preferences, also considering ratings of friends?
+
+MATCH (u:User {name: 'Julia'})
+OPTIONAL MATCH (m:Movie)
+OPTIONAL MATCH (u)-[:LIKES]->(favActor:Actor)-[:ACTED_IN]->(m)
+OPTIONAL MATCH (u)-[:LIKES]->(favGenre:Genre)<-[:BELONGS_TO]-(m)
+OPTIONAL MATCH (u)-[:LIKES]->(favDirector:Director)-[:DIRECTED]->(m)
+OPTIONAL MATCH (u)-[:FRIENDS_WITH]->(friend:User)-[r:RATED]->(m)
+WITH m,u, COUNT(DISTINCT favActor) AS actorMatches, COUNT(DISTINCT favGenre) AS genreMatches, COUNT(DISTINCT favDirector) AS directorMatches, round((AVG(r.rating)),2,'UP') AS avgFriendRating, COUNT(r) AS numFriendRatings
+WHERE (actorMatches > 0 OR genreMatches > 0 OR directorMatches > 0 OR numFriendRatings > 0)
+  AND NOT EXISTS((m)<-[:RATED]-(u))
+RETURN m.title, actorMatches, genreMatches, directorMatches, avgFriendRating, numFriendRatings
+ORDER BY (actorMatches + genreMatches + directorMatches) DESC, avgFriendRating DESC, numFriendRatings DESC
